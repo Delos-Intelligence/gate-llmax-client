@@ -5,11 +5,16 @@ Pure-logic tests over the builder ``_finalize`` hooks — no live gateway.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel
 
-from gate_llmax import JsonLLMResponse, JsonRequestBuilder, LLMResponse, TypedLLMResponse
+from gate_llmax import JsonLLMResponse, JsonRequestBuilder, LLMResponse, StreamChunk, TypedLLMResponse
 from gate_llmax.request import CastedRequestBuilder
 from gate_llmax.types import OutputStatus
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 class Weather(BaseModel):
@@ -89,3 +94,27 @@ def test_cast_json_and_cast_force_response_format() -> None:
     base = RequestBuilder.model_construct(client=None, response_format=None)
     assert base.cast_json().response_format == {"type": "json_object"}
     assert base.cast(Weather).response_format == {"type": "json_object"}
+
+
+def test_cast_without_json_mode_and_list_cast_leave_response_format() -> None:
+    """`json_mode=False` sends the prompt as is, and object mode is never forced on an array cast."""
+    from gate_llmax.request import RequestBuilder
+
+    base = RequestBuilder.model_construct(client=None, response_format=None)
+    assert base.cast(Weather, json_mode=False).response_format is None
+    assert base.cast(list[Weather]).response_format is None
+
+
+class _StreamedWeather(CastedRequestBuilder[Weather]):
+    """A cast whose stream replays fixed chunks instead of calling the gateway."""
+
+    async def call_stream(self, model: str, **_: object) -> AsyncIterator[StreamChunk]:
+        for text in ('```json\n{"city":', '"Nice","temp":', "25}\n```"):
+            yield StreamChunk(text=text)
+
+
+async def test_stream_collect_finalizes_the_cast() -> None:
+    """`.stream().collect(model)` joins the chunks and returns the typed response `.call(model)` would."""
+    out = await _StreamedWeather.model_construct(client=None, model_type=Weather).stream().collect("m")
+    assert out.value == Weather(city="Nice", temp=25)
+    assert out.raw_text == '```json\n{"city":"Nice","temp":25}\n```'

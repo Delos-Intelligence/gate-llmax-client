@@ -613,19 +613,23 @@ class RequestBuilder[ResponseT: LLMResponse](MediaBuilder[LLMResponse]):
         return self
 
     @overload
-    def cast(self, model_type: type[T]) -> CastedRequestBuilder[T]: ...
+    def cast(self, model_type: type[T], *, json_mode: bool = True) -> CastedRequestBuilder[T]: ...
     @overload
-    def cast(self, model_type: type[list[ElemT]]) -> CastedRequestBuilder[list[ElemT]]: ...
-    def cast(self, model_type: Any) -> CastedRequestBuilder[Any]:
-        """Return a copy of this builder that parses every result into ``model_type`` (forces JSON output).
+    def cast(self, model_type: type[list[ElemT]], *, json_mode: bool = True) -> CastedRequestBuilder[list[ElemT]]: ...
+    def cast(self, model_type: Any, *, json_mode: bool = True) -> CastedRequestBuilder[Any]:
+        """Return a copy of this builder that parses every result into ``model_type``.
 
         ``model_type`` is a Pydantic model, or ``list[Model]`` to parse a top-level JSON
         array into a ``list`` of that model (each element validated). ``.value`` is ``None``
-        when nothing parses.
+        when nothing parses; the JSON is found in prose and code fences too.
+
+        ``json_mode`` sets ``response_format={'type':'json_object'}`` for a model cast; pass
+        ``False`` when the prompt asks for JSON only in prose or in the system prompt. A
+        ``list[Model]`` cast never sets it: object mode cannot return an array.
         """
         builder = CastedRequestBuilder[Any].model_construct(**self.__dict__, model_type=model_type)
         builder.call_id = self._take_call_id()  # the copy is what dispatches now, so the caller's id moves to it
-        if builder.response_format is None:
+        if json_mode and builder.response_format is None and get_origin(model_type) is not list:
             builder.response_format = {"type": "json_object"}
         return builder
 
@@ -870,15 +874,17 @@ class RequestBuilder[ResponseT: LLMResponse](MediaBuilder[LLMResponse]):
         priority: int = 0,
         disable_usage: bool = False,
         usage_chunks: bool = False,
-    ) -> StreamRequestBuilder:
+    ) -> StreamRequestBuilder[ResponseT]:
         """Enter streaming mode — the streamed counterpart of this builder.
 
         Streaming / pacing options are captured here; model selection stays on the returned
         builder's terminals (``.call(model)`` / ``.call_prefer(models)``), which yield
         ``StreamChunk``s. ``call_prefer`` reuses the same server-side ``FallbackTarget``
         mechanism as a non-streamed ``call_prefer`` — one request, no client-side re-send.
+        ``.collect(model)`` streams to the end and returns what ``.call(model)`` would
+        (a cast's ``.value`` included).
         """
-        return StreamRequestBuilder(
+        return StreamRequestBuilder[ResponseT](
             self,
             smooth=smooth,
             server_side=server_side,
@@ -1462,7 +1468,7 @@ class RequestBuilder[ResponseT: LLMResponse](MediaBuilder[LLMResponse]):
         )
 
 
-class StreamRequestBuilder:
+class StreamRequestBuilder[ResponseT: LLMResponse]:
     """Streaming view of a chat request, returned by ``RequestBuilder.stream(...)``.
 
     Streaming is a request *mode*: the pacing / usage options are captured once here, and the
@@ -1474,7 +1480,7 @@ class StreamRequestBuilder:
 
     def __init__(
         self,
-        source: RequestBuilder[Any],
+        source: RequestBuilder[ResponseT],
         *,
         smooth: bool,
         server_side: bool,
@@ -1527,6 +1533,11 @@ class StreamRequestBuilder:
         async with Closing(self._run(models[0], models)) as chunks:
             async for chunk in chunks:
                 yield chunk
+
+    async def collect(self, model: str) -> ResponseT:
+        """Stream ``model`` to the end, then finalize the text as ``call(model)`` would (a cast's ``.value``)."""
+        text = "".join([chunk.text async for chunk in self.call(model)])
+        return self._source._finalize(LLMResponse(raw_text=text, model=model))  # noqa: SLF001
 
 
 class JsonRequestBuilder[ResponseT: JsonLLMResponse](RequestBuilder[ResponseT]):
