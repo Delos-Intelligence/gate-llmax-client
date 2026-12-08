@@ -116,8 +116,9 @@ class ModelTraits(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    tool_call_dialect: Literal["called", "glm_xml"] | None = Field(
-        default=None, description="How tool calls leak into prose: Gemini's `Called: f({...})` or GLM's `<tool_call>` XML."
+    tool_call_dialect: Literal["called", "glm_xml", "apertus"] | None = Field(
+        default=None,
+        description="How tool calls leak into prose: Gemini's `Called: f({...})`, GLM's `<tool_call>` or Apertus's `<|tools_prefix|>`.",
     )
     reasoning_tags: str | None = None
     live_reasoning: bool = Field(default=False, description="Stream reasoning as it arrives instead of holding it until the answer starts.")
