@@ -89,7 +89,7 @@ from gate_llmax.models.vision import VisionLine, VisionOCR, VisionOCRRequest, Vi
 from gate_llmax.realtime_client import RealtimeConnection
 from gate_llmax.types import JsonDict, JsonValue, OutputStatus, ReasoningEffort
 
-from .client import LLMClient
+from .client import BEFORE_SEND_EXTENSION, BeforeSend, LLMClient
 from .exceptions import (
     LLMAuthError,
     LLMBudgetError,
@@ -138,6 +138,7 @@ except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0+unknown"
 
 __all__ = [
+    "BEFORE_SEND_EXTENSION",
     "CALL_ID_HEADER",
     "AudioCallback",
     "AudioGenMode",
@@ -151,6 +152,7 @@ __all__ = [
     "AudioRequest",
     "AudioResponse",
     "BaseAudioResponse",
+    "BeforeSend",
     "BestTarget",
     "BudgetCheck",
     "ByokCredential",

@@ -10,7 +10,7 @@ import json
 import logging
 import time
 import warnings
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Self, overload
 from urllib.parse import quote, urlencode
 
@@ -142,6 +142,11 @@ CATALOG_CACHE_TTL = 300.0  # how long model_attributes() reuses a /v1/models sna
 PRICE_FETCH_TIMEOUT = 10.0  # one list-price lookup; exits stop waiting for it long before (metering.PRICE_WAIT)
 # finish_reason when a drop could not be resumed: the answer above it is partial.
 STREAM_INTERRUPTED = "interrupted"
+# httpx request extension set on a chat POST whose LLMRequest went through the client's before-send hooks:
+# a transport under the client can tell such a request was already handled, without reading its body.
+BEFORE_SEND_EXTENSION = "gate_llmax.before_send"
+
+type BeforeSend = Callable[[LLMRequest], Awaitable[LLMRequest]]
 
 # Timeouts and connect failures are handled separately, by their own exceptions.
 TRANSIENT_STREAM_ERRORS = (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
@@ -265,6 +270,7 @@ class LLMClient:
         self._cache_ttl = cache_ttl
         self._default_temperature = temperature
         self._usage_callbacks = [usage_callback] if usage_callback is not None else []
+        self._before_send: list[BeforeSend] = []
         self._total_usage = 0.0
         # Always present — an unset RateLimit is a no-op, so call paths need no None-check.
         self._limiter = RateLimiter(rate_limit or RateLimit())
@@ -370,12 +376,40 @@ class LLMClient:
         view._usage_callbacks = [*self._usage_callbacks, *callbacks]  # noqa: SLF001
         return view
 
+    def with_before_send(self, *hooks: BeforeSend) -> Self:
+        """Return a view of this client that passes every chat request through ``hooks`` just before it is sent.
+
+        Each hook receives the typed ``LLMRequest`` and returns the one to send (the same object or a
+        ``model_copy``), in order, on every chat path: buffered, streamed (once, before the first leg:
+        resumed legs reuse its result) and parallel. It is where a caller decides on the request it
+        already holds in Python — plan, target, fallback — instead of parsing the serialized body back
+        in a transport. A hook's exception reaches the caller and nothing is sent. Every POST it saw
+        carries the ``BEFORE_SEND_EXTENSION`` httpx extension.
+        """
+        view = self._view()
+        view._before_send = [*self._before_send, *hooks]  # noqa: SLF001
+        return view
+
+    async def _before_sending(self, request: LLMRequest) -> tuple[LLMRequest, dict[str, Any] | None]:
+        """``request`` through the before-send hooks, and the httpx extensions marking it as such (``None`` without hooks)."""
+        if not self._before_send:
+            return request, None
+        for hook in self._before_send:
+            request = await hook(request)
+        return request, {BEFORE_SEND_EXTENSION: True}
+
     def _view(self) -> Self:
         """A copy sharing the connection pool and rate limiter, for the ``prefix_*`` / ``with_*`` builders."""
         view = copy.copy(self)
         # ``_owns_http`` is dropped: the pool belongs to whoever built it, so closing a view
         # must not close it for everyone else sharing the original.
-        vars(view).update(_usage_callbacks=list(self._usage_callbacks), _total_usage=0.0, _derived_from=self, _owns_http=False)
+        vars(view).update(
+            _usage_callbacks=list(self._usage_callbacks),
+            _before_send=list(self._before_send),
+            _total_usage=0.0,
+            _derived_from=self,
+            _owns_http=False,
+        )
         return view
 
     def _resolve_operation(self, operation: str) -> str:
@@ -1771,6 +1805,7 @@ class LLMClient:
 
     async def _send(self, request: LLMRequest, *, priority: int = 0) -> LLMResponse:
         """POST to /v1/chat/completions, throttled by the client's rate limiter (no-op when unset)."""
+        request, extensions = await self._before_sending(request)
         ceiling = self._buffered_ceiling(request)
         async with self._limiter.guard(priority):
             try:
@@ -1780,6 +1815,7 @@ class LLMClient:
                     headers=_json_headers(request),
                     # Explicit: a shared httpx_aclient must not decide this client's ceiling.
                     timeout=ceiling,
+                    extensions=extensions,
                 )
             except httpx.TimeoutException as exc:
                 raise LLMTimeoutError(f"Client-side ceiling ({ceiling:.0f}s) hit before the gateway answered: {exc}") from exc
@@ -1793,6 +1829,7 @@ class LLMClient:
 
     async def _send_batch(self, request: LLMRequest) -> list[LLMResponse]:
         """POST to /v1/chat/completions with a parallel target — single wire payload, N responses."""
+        request, extensions = await self._before_sending(request)
         # Server-side batch wall-clock is `batch_timeout`; client-side httpx timeout must also accommodate it.
         client_timeout = (request.batch_timeout or 180.0) + 30.0
         try:
@@ -1801,6 +1838,7 @@ class LLMClient:
                 content=request.model_dump_json(),
                 headers=_json_headers(request),
                 timeout=client_timeout,
+                extensions=extensions,
             )
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError(f"Batch request timed out: {exc}") from exc
@@ -1812,6 +1850,7 @@ class LLMClient:
 
     async def _stream_batch(self, request: LLMRequest) -> AsyncIterator[MulticallStreamFrame]:
         """POST with stream=True + ParallelTarget; yield one frame per model completion (in completion order)."""
+        request, extensions = await self._before_sending(request)
         client_timeout = (request.batch_timeout or 180.0) + 30.0
         try:
             async with self._http.stream(
@@ -1820,6 +1859,7 @@ class LLMClient:
                 content=request.model_dump_json(),
                 headers=_json_headers(request),
                 timeout=client_timeout,
+                extensions=extensions,
             ) as response:
                 if response.status_code >= 400:
                     await response.aread()
@@ -1844,7 +1884,7 @@ class LLMClient:
         except httpx.ConnectError as exc:
             raise LLMConnectionError(f"Could not connect to gateway: {exc}") from exc
 
-    async def _stream_once(self, request: LLMRequest) -> AsyncIterator[StreamChunk]:
+    async def _stream_once(self, request: LLMRequest, extensions: dict[str, Any] | None = None) -> AsyncIterator[StreamChunk]:
         """One POST with stream=True — the wire leg the retry loop in ``_stream`` drives."""
         async with self._http.stream(
             "POST",
@@ -1852,6 +1892,7 @@ class LLMClient:
             content=request.model_dump_json(),
             headers=_json_headers(request),
             timeout=self._stream_timeout,
+            extensions=extensions,
         ) as response:
             if response.status_code >= 400:
                 await response.aread()
@@ -1889,6 +1930,8 @@ class LLMClient:
 
     async def _stream_legs(self, request: LLMRequest, priority: int, meter: StreamMeter) -> AsyncIterator[StreamChunk]:
         """The resume loop behind ``_stream``: one ``_stream_once`` leg per attempt, each recorded on ``meter``."""
+        # Once, before the first leg: every resumed leg is the same Gate request.
+        request, extensions = await self._before_sending(request)
         async with self._limiter.guard(priority):
             total = 0
             delivered = ""  # text already handed to the caller; the resume point
@@ -1897,7 +1940,7 @@ class LLMClient:
             while True:
                 meter.start_leg(delivered)
                 try:
-                    async for chunk in self._stream_once(resume_request(request, delivered) if delivered else request):
+                    async for chunk in self._stream_once(resume_request(request, delivered) if delivered else request, extensions):
                         if chunk.output_tokens is not None:
                             total = (chunk.input_tokens or 0) + (chunk.output_tokens or 0)
                         if chunk.tool_calls_delta:
