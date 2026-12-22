@@ -19,6 +19,8 @@ class RealtimeSessionConfig(CallControl):
     tools: list[dict[str, Any]] | None = None
     voice: str | None = None
     language: str | None = None
+    languages: list[str] | None = Field(default=None, description="Candidate locales to identify among when ``language`` is unset.")
+    phrases: list[str] | None = Field(default=None, description="Names and terms a transcription should favour.")
     output_sample_rate: int = 48000
     enable_input_audio_transcription: bool = True
     enable_output_audio_transcription: bool = True
