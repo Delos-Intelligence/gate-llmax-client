@@ -818,7 +818,7 @@ async def verify_probes(purpose: str = "chat", model: str | None = None) -> list
     Use it to pick an ``only=[...]`` subset before spending money. Needs a dev key but calls no model.
 
     Args:
-        purpose: chat (default), vision, audio, tts, images, video, embed, ocr, decision, audio_isolation, speech_to_speech.
+        purpose: chat (default), vision, audio, tts, images, video, embed, ocr, decision, moderation, audio_isolation, speech_to_speech.
         model: a registered model name; its own suite is returned and ``purpose`` is ignored.
     """
     try:

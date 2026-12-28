@@ -40,6 +40,7 @@ from gate_llmax.models.messages import (
     ToolChangeAction,
     VideoMessage,
 )
+from gate_llmax.models.moderation import ModerationRequest, ModerationResponse, ModerationResult
 from gate_llmax.models.ocr import OCRDocument, OCRPage, OCRRequest, OCRResponse
 from gate_llmax.models.realtime import (
     RealtimeAudioData,
@@ -218,6 +219,9 @@ __all__ = [
     "ModelPlanRow",
     "ModelPurpose",
     "ModelTraits",
+    "ModerationRequest",
+    "ModerationResponse",
+    "ModerationResult",
     "MulticallStreamFrame",
     "OCRDocument",
     "OCRPage",

@@ -33,6 +33,7 @@ class ModelPurpose(StrEnum):
     VIDEO = "video"
     DECISION = "decision"
     OCR = "ocr"
+    MODERATION = "moderation"
     REALTIME_STT = "realtime_stt"
     REALTIME_STS = "realtime_sts"
     REALTIME_TTS = "realtime_tts"
