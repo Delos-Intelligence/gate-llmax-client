@@ -38,6 +38,7 @@ from gate_llmax.models.dubbing import DubbingRequest, DubbingResponse
 from gate_llmax.models.embed import EmbedRequest, EmbedResponse
 from gate_llmax.models.images import AspectRatio, ImageData, ImageQuality, ImageRequest, ImageResponse, ImageSize
 from gate_llmax.models.messages import Message, MessageRole, TextMessage
+from gate_llmax.models.moderation import ModerationRequest, ModerationResponse
 from gate_llmax.models.ocr import OCRDocument, OCRRequest, OCRResponse
 from gate_llmax.models.realtime import RealtimeEndpoint, RealtimeSessionConfig
 from gate_llmax.models.request import LLMRequest, RequestSpecifics, ResolveRequest, ZoneSelection
@@ -648,6 +649,31 @@ class LLMClient:
             plan=self._default_plan,
         )
         return self._direct_builder(request, "/v1/decisions", "Decision", DecisionResponse)
+
+    def moderate(
+        self,
+        input: str | list[str],  # noqa: A002
+        *,
+        operation: str,
+        prompt: str | None = None,
+        max_tries: int | None = None,
+        timeout: int | None = None,
+        cache_call: bool | None = None,
+        cache_ttl: int | None = None,
+    ) -> DirectRequestBuilder[ModerationResponse]:
+        """Fluent builder for a safety verdict on one or more texts; ``prompt`` judges them as replies to it."""
+        request = ModerationRequest(
+            model="",
+            input=input,
+            prompt=prompt,
+            operation=self._resolve_operation(operation),
+            max_tries=max_tries,
+            timeout=timeout,
+            cache_call=self._resolve_cache_call(cache_call),
+            cache_ttl=self._resolve_cache_ttl(cache_ttl),
+            plan=self._default_plan,
+        )
+        return self._direct_builder(request, "/v1/moderations", "Moderation", ModerationResponse)
 
     def ocr(
         self,
